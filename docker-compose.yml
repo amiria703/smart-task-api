@@ -1,0 +1,144 @@
+name: smart-task-api
+
+services:
+
+  # ── Application ──────────────────────────────────────────────────────────────
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: smart_task_app
+    ports:
+      - "8000:8000"
+    environment:
+      APP_ENV: local
+      APP_DEBUG: "true"
+      APP_KEY: ""                  # Generated on first run by entrypoint
+      DB_CONNECTION: mysql
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_DATABASE: smart_task_api
+      DB_USERNAME: smarttask
+      DB_PASSWORD: secret
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      CACHE_STORE: redis
+      QUEUE_CONNECTION: redis
+      TELESCOPE_ENABLED: "true"
+    volumes:
+      - .:/app                     # Hot-reload for development
+      - /app/vendor                # Preserve container vendor dir
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    command: >
+      sh -c "
+        php artisan key:generate --no-interaction --force 2>/dev/null || true &&
+        php artisan migrate --force --no-interaction &&
+        php artisan db:seed --force --no-interaction 2>/dev/null || true &&
+        php artisan serve --host=0.0.0.0 --port=8000
+      "
+
+  # ── Queue Worker ─────────────────────────────────────────────────────────────
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: smart_task_worker
+    environment:
+      APP_ENV: local
+      DB_CONNECTION: mysql
+      DB_HOST: mysql
+      DB_DATABASE: smart_task_api
+      DB_USERNAME: smarttask
+      DB_PASSWORD: secret
+      REDIS_HOST: redis
+      CACHE_STORE: redis
+      QUEUE_CONNECTION: redis
+    volumes:
+      - .:/app
+      - /app/vendor
+    depends_on:
+      - app
+    command: >
+      php artisan queue:work redis
+        --queue=insights,cache,default
+        --sleep=3
+        --tries=3
+        --max-time=3600
+    restart: unless-stopped
+
+  # ── Scheduler ────────────────────────────────────────────────────────────────
+  scheduler:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: smart_task_scheduler
+    environment:
+      APP_ENV: local
+      DB_CONNECTION: mysql
+      DB_HOST: mysql
+      DB_DATABASE: smart_task_api
+      DB_USERNAME: smarttask
+      DB_PASSWORD: secret
+      REDIS_HOST: redis
+      QUEUE_CONNECTION: redis
+    volumes:
+      - .:/app
+      - /app/vendor
+    depends_on:
+      - app
+    command: >
+      sh -c "while true; do php artisan schedule:run --no-interaction; sleep 60; done"
+    restart: unless-stopped
+
+  # ── MySQL ─────────────────────────────────────────────────────────────────────
+  mysql:
+    image: mysql:8.0
+    container_name: smart_task_mysql
+    ports:
+      - "3306:3306"
+    environment:
+      MYSQL_DATABASE: smart_task_api
+      MYSQL_USER: smarttask
+      MYSQL_PASSWORD: secret
+      MYSQL_ROOT_PASSWORD: rootsecret
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-prootsecret"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ── Redis ─────────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: smart_task_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+
+  # ── Redis UI (dev only) ───────────────────────────────────────────────────────
+  redis-commander:
+    image: rediscommander/redis-commander:latest
+    container_name: smart_task_redis_ui
+    environment:
+      REDIS_HOSTS: local:redis:6379
+    ports:
+      - "8081:8081"
+    depends_on:
+      - redis
+    profiles:
+      - tools  # Start with: docker compose --profile tools up
+
+volumes:
+  mysql_data:
+  redis_data:
